@@ -1,0 +1,7 @@
+/duolytics-private/
+*.sqlite
+*.sqlite-*
+*.log
+.env
+.env.*
+!.env.example
