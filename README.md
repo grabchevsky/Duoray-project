@@ -1,9 +1,14 @@
 # Duoray Project
 
-Duoray brings together source code for Duolytics and other Duo services focused on privacy and anonymity.
+Duoray Project brings together the source code for Duolytics, CAPTCHA, verification, geographic access controls and VPN account management.
 
-## [Duolytics and Duo CAPTCHA](./duolytics/)
+| Component | Source |
+| --- | --- |
+| Analytics, dashboard, event collector and CAPTCHA | [PHP application](duolytics/duolytics-app.php) · [Scheduled cleanup](duolytics/duolytics-cleanup.php) |
+| Account settings and service APIs | [Service module](duolytics/duolytics-services.php) |
+| Verification sessions and camera checks | [Verification engine](duolytics/duo_verify_engine/) |
+| Geographic access rules and site integration | [Blocker engine](duolytics/duo_blocker_engine/) |
+| VPN account synchronization and deployment | [Sync client](duolytics/vpn/sync.py) · [VMmanager scripts](duolytics/vpn/vmmanager/) |
+| Web entry points | [Seven document roots](duolytics/public_html/) |
 
-The 15 December 2026 snapshot includes the dashboard, browser tracker, event collector, CSV reports, CAPTCHA widget and server-side verification API.
-
-Released under [Kimishimi For GIT](./license.md).
+[Installation and configuration in Russian](duolytics/README.md) · [Kimishimi For GIT](license.md)
