@@ -1,0 +1,11 @@
+[Unit]
+Description=Remove expired Duoray verification sessions
+
+[Service]
+ExecStart=/usr/bin/python3 %h/duo_verify_engine/session_store.py
+Restart=always
+RestartSec=1
+UMask=0077
+
+[Install]
+WantedBy=default.target

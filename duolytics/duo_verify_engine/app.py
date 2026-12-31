@@ -1,11 +1,14 @@
 import os, re, json, time, sqlite3, secrets, hashlib, hmac, base64, html, threading, unicodedata
 from urllib.parse import urlsplit, parse_qsl, urlencode, urlunsplit
-from contextlib import contextmanager
 import cv2
 import numpy as np
 
+if __package__:
+    from .session_store import db
+else:  # Passenger and direct script execution
+    from session_store import db
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DB = os.path.join(ROOT, 'sessions.sqlite')
 SITES = os.path.join(ROOT, '..', 'duolytics-private', 'duolytics.sqlite')
 BASE = 'https://aaa.duolytics.space/session'
 ORIGIN = 'https://aaa.duolytics.space'
@@ -24,31 +27,6 @@ class ApiError(Exception):
 
 def digest(s):
     return hashlib.sha256(s.encode()).hexdigest()
-
-@contextmanager
-def db():
-    con = sqlite3.connect(DB, timeout=5)
-    con.row_factory = sqlite3.Row
-    con.execute('PRAGMA busy_timeout=5000')
-    con.execute('PRAGMA secure_delete=ON')
-    try:
-        con.execute('BEGIN IMMEDIATE')
-        con.execute('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, site INTEGER, origin TEXT NOT NULL, callback TEXT NOT NULL, status TEXT NOT NULL, sequence TEXT NOT NULL, stage INTEGER NOT NULL, tries INTEGER NOT NULL, issued REAL NOT NULL, expires REAL NOT NULL, hashes TEXT NOT NULL, consumed INTEGER DEFAULT 0)')
-        cols={r[1] for r in con.execute('PRAGMA table_info(sessions)')}
-        for name,definition in [('project_public',"TEXT NOT NULL DEFAULT ''"),('service_name',"TEXT NOT NULL DEFAULT ''"),('started','INTEGER NOT NULL DEFAULT 1')]:
-            if name not in cols:
-                con.execute('ALTER TABLE sessions ADD COLUMN '+name+' '+definition)
-        con.execute('CREATE TABLE IF NOT EXISTS limits (scope TEXT, bucket INTEGER, count INTEGER, PRIMARY KEY(scope,bucket))')
-        con.execute('DELETE FROM sessions WHERE expires<=?', (time.time(),))
-        con.execute('DELETE FROM limits WHERE bucket<?', (int(time.time()//60)-1,))
-        con.commit()
-        yield con
-        con.commit()
-    except Exception:
-        con.rollback()
-        raise
-    finally:
-        con.close()
 
 def limit(con, scope, maximum):
     b = int(time.time()//60)

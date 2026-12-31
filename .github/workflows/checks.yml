@@ -1,0 +1,35 @@
+name: Duoray checks
+
+'on': [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: curl, pdo_sqlite, gd
+          coverage: none
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check PHP, Python and shell syntax
+        run: |
+          find duolytics tests -name '*.php' -print0 | xargs -0 -n1 php -l
+          python -m compileall -q duolytics tests
+          find duolytics -name '*.sh' -print0 | xargs -0 -n1 bash -n
+      - name: Test analytics tracker
+        run: node --test tests/tracker.test.js
+      - name: Test site connection, event collection and session expiry
+        run: python -m unittest discover -s tests -v

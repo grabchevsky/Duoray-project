@@ -109,19 +109,44 @@ const key=s.dataset.site;
 const flag=Symbol.for("duolytics.page."+key);if(document[flag]){state("duplicate","Счётчик уже установлен на этой странице.");return;}document[flag]=true;
 const clean=p=>{let a=String(p).split(/[?#]/,1)[0].split("/").filter(Boolean).slice(0,8).map(x=>/^[a-zA-Z_-][a-zA-Z0-9._:-]{0,39}$/.test(x)&&!/[0-9]{3,}|[a-fA-F0-9]{12,}|@/.test(x)?x:":id");return "/"+a.join("/")};
 const pathOf=()=>clean(s.dataset.page||location.pathname),duration=s.dataset.duration==="1";
-const send=async(path,kind,seconds=0)=>{
+const send=async(path,kind,seconds=0,continuation)=>{
  try{
-  const r=await fetch("https://st.duolytics.space/?api=collect",{mode:"cors",method:"POST",body:JSON.stringify({site:key,path,kind,seconds}),headers:{"Content-Type":"text/plain"},credentials:"omit",referrerPolicy:"no-referrer",keepalive:true});
+  const r=await fetch("https://st.duolytics.space/?api=collect",{mode:"cors",method:"POST",body:JSON.stringify({site:key,path,kind,seconds,continuation}),headers:{"Content-Type":"text/plain"},credentials:"omit",referrerPolicy:"no-referrer",keepalive:true});
   if(!r.ok){state("rejected",r.status===403?"Адрес сайта или ключ не совпадает. Проверьте проект в кабинете.":"Сервер отклонил событие (HTTP "+r.status+").");return false;}
   const d=await r.json();if(d.ok!==true){state("rejected","Событие не принято сервером.");return false;}
   state("received");return true;
  }catch(e){state("unreachable","Запрос не доставлен: соединение, CSP или настройка приватности браузера. Мы не обходим блокировки.");return false;}
 };
 let visit=null;
-function begin(){if(document.visibilityState!=="visible")return;const path=pathOf();if(visit&&visit.path===path)return;end();const v={path,start:performance.now(),done:false,accepted:false};visit=v;state("sending");send(path,"view").then(ok=>{v.accepted=ok;});}
-function end(){if(!visit||visit.done||!duration)return;visit.done=true;const seconds=Math.min(1800,Math.floor((performance.now()-visit.start)/1000));if(seconds>0&&visit.accepted)send(visit.path,"duration",seconds);}
+function flush(v){
+ const total=Math.floor(v.elapsed/1000);
+ if(!v.accepted||total<=v.sent)return;
+ // Only the first non-zero interval counts as a sample for the page average.
+ send(v.path,"duration",total-v.sent,v.sent>0);
+ v.sent=total;
+}
+function end(){
+ if(!duration||!visit||visit.start===null)return;
+ visit.elapsed=Math.min(1800000,visit.elapsed+(performance.now()-visit.start));
+ visit.start=null;
+ flush(visit);
+}
+function begin(){
+ if(document.visibilityState!=="visible")return;
+ const path=pathOf();
+ if(visit&&visit.path===path){
+  if(visit.start===null)visit.start=performance.now();
+  return;
+ }
+ end();
+ const v={path,start:performance.now(),elapsed:0,sent:0,accepted:false};
+ visit=v;
+ state("sending");
+ // A hide or route change may precede the response for this view.
+ send(path,"view").then(ok=>{v.accepted=ok;flush(v);});
+}
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")begin();else end();});
-window.addEventListener("pagehide",end);window.addEventListener("popstate",begin);
+window.addEventListener("pagehide",end);window.addEventListener("pageshow",begin);window.addEventListener("popstate",begin);
 if(window.navigation&&typeof window.navigation.addEventListener==="function")window.navigation.addEventListener("navigatesuccess",begin);
 begin();
 })();
@@ -137,7 +162,11 @@ function capture():void{
     $bucket=gmdate('Y-m-d H:00');
     if($path!=='/:other' && !q('SELECT 1 FROM hourly WHERE site=? AND bucket=? AND path=?',[$s['id'],$bucket,$path])->fetchColumn() && (int)q('SELECT COUNT(*) FROM hourly WHERE site=? AND bucket=?',[$s['id'],$bucket])->fetchColumn()>=250)$path='/:other';
     $kind=$a['kind']??'';$v=0;$sec=0;$n=0;
-    if($kind==='view')$v=1;elseif($kind==='duration' && (int)$s['durations']===1 && is_int($a['seconds']??null) && $a['seconds']>0 && $a['seconds']<=1800){$sec=$a['seconds'];$n=1;}else fail('Unsupported event');
+    if($kind==='view')$v=1;
+    elseif($kind==='duration' && (int)$s['durations']===1 && is_int($a['seconds']??null) && $a['seconds']>0 && $a['seconds']<=1800){
+        $sec=$a['seconds'];
+        $n=($a['continuation']??false)===true?0:1;
+    }else fail('Unsupported event');
     q('INSERT INTO hourly(site,bucket,path,views,seconds,samples) VALUES(?,?,?,?,?,?) ON CONFLICT(site,bucket,path) DO UPDATE SET views=views+excluded.views, seconds=seconds+excluded.seconds, samples=samples+excluded.samples',[$s['id'],$bucket,$path,$v,$sec,$n]);
     if(random_int(1,100)===1)q('DELETE FROM hourly WHERE bucket<?',[gmdate('Y-m-d H:00',time()-365*86400)]);
     jsonout(['ok'=>true]);
@@ -253,6 +282,13 @@ function connectionStatus(array $s,string $base,bool $install=false):void{
     if(!$last||$install)echo '<details style="margin-top:12px"><summary>Почему статистика может быть пустой?</summary><ol style="padding-left:22px;margin-top:8px"><li>Сохраните и опубликуйте сайт после установки кода.</li><li>Проверьте точный адрес в настройках — включая www и HTTPS. Если сайт перенаправляет на другой домен, обновите адрес проекта.</li><li>Откройте публичную страницу и вернитесь сюда, затем обновите статус. Просмотр — это открытие страницы, а не прокрутка.</li><li>Если браузер блокирует загрузку счётчика или запрос к серверу, этот просмотр не учитывается.</li><li>Если используется CSP, владельцу сайта нужно разрешить <code>https://st.duolytics.space</code> в <code>script-src</code> и <code>connect-src</code>. В консоли браузера сообщения начинаются с [Duolytics].</li></ol></details>';
     echo '</div>';
 }
+function checkSiteConnection(int $uid,string $origin,string $returnTo):void{
+    require_once __DIR__.'/duolytics-robots.php';
+    $error = rate('site-check:'.$uid,30,60)
+        ? \Duolytics\Robots\connectionError($origin)
+        : 'Слишком много проверок. Повторите попытку через минуту.';
+    if($error!==null){flash($error);redirect($returnTo);}
+}
 function account():void{
     global $cspNonce;
     startSession();db();
@@ -266,6 +302,7 @@ function account():void{
             $o=is_string($_POST['origin']??null)?enteredOrigin($_POST['origin']):null;
             if(!$o){flash('Введите корректный HTTPS-адрес, например https://example.com.');redirect('/?add=1');}
             if((int)q('SELECT COUNT(*) FROM sites WHERE owner=?',[$uid])->fetchColumn()>=30){flash('Достигнут лимит в 30 сайтов.');redirect();}
+            checkSiteConnection($uid,$o,'/?add=1');
             $secret=token(32);try{q('INSERT INTO sites(owner,origin,public,secret,durations,paths,created) VALUES(?,?,?,?,?,?,?)',[$uid,$o,token(16),hash('sha256',$secret),isset($_POST['durations'])?1:0,pathsFromPost(),gmdate('c')]);$id=(int)db()->lastInsertId();$_SESSION['newsecret']=$secret;$_SESSION['newsite']=$id;redirect('/?site='.$id.'&tab=install');}catch(PDOException $e){flash('Этот адрес уже подключён или возникла ошибка базы.');redirect('/?add=1');}
         }
         $s=userSite($uid,$_POST['site']??null);if(!$s){http_response_code(403);exit('Forbidden');}
@@ -274,6 +311,7 @@ function account():void{
         if($a==='settings'){
             $o=isset($_POST['origin'])&&is_string($_POST['origin'])?enteredOrigin($_POST['origin']):$s['origin'];
             if(!$o){flash('Введите корректный HTTPS-адрес.');redirect('/?site='.$s['id'].'&tab=install');}
+            if($o!==$s['origin'])checkSiteConnection($uid,$o,'/?site='.$s['id'].'&tab=install');
             try{q('UPDATE sites SET origin=?,durations=?,paths=? WHERE id=? AND owner=?',[$o,isset($_POST['durations'])?1:0,pathsFromPost(),$s['id'],$uid]);flash('Настройки сохранены. Данные и ключ сайта сохранены. Обновите код, если включили время.');}catch(PDOException $e){flash('Этот адрес уже используется в другом вашем проекте.');}
             redirect('/?site='.$s['id'].'&tab=install');
         }
@@ -294,7 +332,7 @@ function account():void{
     duoServiceNav();
     echo '<div class="toolbar"><a href="/?add=1" class="btn orange">+ Добавить сайт</a>';foreach($sites as $x)echo '<a class="'.($s&&$s['id']===$x['id']&&!isset($_GET['add'])?'active':'').'" href="/?site='.$x['id'].'">'.h(substr($x['origin'],8)).'</a>';echo '</div>';
     if(isset($_GET['add'])||!$sites){
-        echo '<div class="dashboard-head"><div><div class="eyebrow"><span class="dot"></span> Шаг 1 из 3</div><h1>Добавьте свой сайт.</h1><p class="muted">Укажите адрес. Мы сразу подготовим код счётчика.</p></div></div><div class="panel" style="max-width:760px"><form method="post" class="stack">'.csrf().'<input type="hidden" name="action" value="add"><label class="field">Адрес вашего сайта<input required name="origin" type="text" inputmode="url" placeholder="example.com" maxlength="600"><span class="muted mini">Например: example.com или https://example.com. Сайт должен работать по HTTPS.</span></label><details><summary>Дополнительные настройки (необязательно)</summary><div class="stack" style="margin-top:12px"><label class="checkbox"><input type="checkbox" name="durations"> Измерять активное время на видимой странице</label><label class="field">Разрешённые пути страниц, по одному в строке<textarea name="paths" placeholder="/&#10;/about&#10;/blog"></textarea><span class="muted mini">Для дополнительной приватности перечислите только публичные страницы. Не устанавливайте счётчик там, где в адресе могут быть личные сведения.</span></label></div></details><button class="btn orange">Добавить сайт →</button></form></div></main>';foot();return;
+        echo '<div class="dashboard-head"><div><div class="eyebrow"><span class="dot"></span> Шаг 1 из 3</div><h1>Добавьте свой сайт.</h1><p class="muted">Укажите адрес. Мы сразу подготовим код счётчика.</p></div></div><div class="panel" style="max-width:760px"><form method="post" class="stack">'.csrf().'<input type="hidden" name="action" value="add"><label class="field">Адрес вашего сайта<input required name="origin" type="text" inputmode="url" placeholder="example.com" maxlength="600"><span class="muted mini">Например: example.com или https://example.com. Подключаем сайты с HTTPS без файла robots.txt.</span></label><details><summary>Дополнительные настройки (необязательно)</summary><div class="stack" style="margin-top:12px"><label class="checkbox"><input type="checkbox" name="durations"> Измерять активное время на видимой странице</label><label class="field">Разрешённые пути страниц, по одному в строке<textarea name="paths" placeholder="/&#10;/about&#10;/blog"></textarea><span class="muted mini">Для дополнительной приватности перечислите только публичные страницы. Не устанавливайте счётчик там, где в адресе могут быть личные сведения.</span></label></div></details><button class="btn orange">Добавить сайт →</button></form></div></main>';foot();return;
     }
     $id=(int)$s['id'];$tab=in_array($_GET['tab']??'',['install','captcha'],true)?$_GET['tab']:'stats';$base='/?site='.$id;
     echo '<div class="dashboard-head"><div><div class="eyebrow"><span class="dot"></span> '.($tab==='stats'?'Обзор статистики':($tab==='install'?'Подключение счётчика':'Подключение капчи')).'</div><h1>'.h(substr($s['origin'],8)).'</h1><span class="badge"><span class="dot"></span> Бесплатный проект</span></div><div class="tabs"><a class="'.($tab==='stats'?'active':'').'" href="'.$base.'">Статистика</a><a class="'.($tab==='install'?'active':'').'" href="'.$base.'&tab=install">Подключение</a><a class="'.($tab==='captcha'?'active':'').'" href="'.$base.'&tab=captcha">Капча</a></div></div>';
@@ -303,7 +341,7 @@ function account():void{
         echo '<section class="panel"><div class="eyebrow"><span class="dot"></span> Шаг 1 из 3</div><h3>Сайт добавлен ✓</h3><p class="muted">Ваш проект: '.h($s['origin']).'. Адрес можно исправить в дополнительных настройках ниже.</p></section>';
         echo '<section class="panel"><div class="eyebrow"><span class="dot"></span> Шаг 2 из 3</div><h3>Скопируйте код на сайт</h3><p>Нажмите «Скопировать код». В редакторе своего сайта вставьте его в общую HTML-шапку сайта (перед <code>&lt;/head&gt;</code>) или перед <code>&lt;/body&gt;</code>, затем сохраните и опубликуйте сайт.</p>';copyBox($snippet,'track');echo '<p class="mini muted" style="margin-top:12px">В конструкторе сайтов ищите раздел «Свой HTML», «Код сайта» или «Код в Head». Счётчик нужен только один раз на каждой публичной странице.</p></section>';
         echo '<section class="panel"><div class="eyebrow"><span class="dot"></span> Шаг 3 из 3</div><h3>Откройте свой сайт и проверьте</h3><p>Перейдите на опубликованный сайт, откройте публичную страницу, затем вернитесь сюда и обновите статус.</p>';connectionStatus($s,$base,true);echo '<a class="btn ghost" href="'.$base.'">Перейти к статистике →</a></section>';
-        echo '<section class="panel"><details><summary>Дополнительные настройки счётчика</summary><form method="post" class="stack" style="margin-top:12px">'.csrf().'<input type="hidden" name="site" value="'.$id.'"><input type="hidden" name="action" value="settings"><label class="field">Адрес сайта<input name="origin" type="text" value="'.h($s['origin']).'" required><span class="muted mini">Исправьте адрес, если сайт перенаправляет на www или другой HTTPS-адрес. Ключ и прошлая статистика сохранятся; не используйте один проект для разных сайтов.</span></label><label class="checkbox"><input type="checkbox" name="durations" '.($s['durations']?'checked':'').'> Измерять время до первого скрытия вкладки (до 30 минут)</label><label class="field">Разрешённые публичные пути (по одному на строку)<textarea name="paths">'.h($s['paths']).'</textarea><span class="muted mini">Не добавляйте код на страницы с личной информацией. Неизвестные пути при заполненном списке объединяются в /:other. Для динамических путей можно указать на странице data-page="/products/:id". Фрагменты и параметры URL не собираются.</span></label><button class="btn">Сохранить настройки</button></form></details></section>';
+        echo '<section class="panel"><details><summary>Дополнительные настройки счётчика</summary><form method="post" class="stack" style="margin-top:12px">'.csrf().'<input type="hidden" name="site" value="'.$id.'"><input type="hidden" name="action" value="settings"><label class="field">Адрес сайта<input name="origin" type="text" value="'.h($s['origin']).'" required><span class="muted mini">Исправьте адрес, если сайт перенаправляет на www или другой HTTPS-адрес. Ключ и прошлая статистика сохранятся; не используйте один проект для разных сайтов.</span></label><label class="checkbox"><input type="checkbox" name="durations" '.($s['durations']?'checked':'').'> Измерять активное время на видимой странице (до 30 минут за просмотр)</label><label class="field">Разрешённые публичные пути (по одному на строку)<textarea name="paths">'.h($s['paths']).'</textarea><span class="muted mini">Не добавляйте код на страницы с личной информацией. Неизвестные пути при заполненном списке объединяются в /:other. Для динамических путей можно указать на странице data-page="/products/:id". Фрагменты и параметры URL не собираются.</span></label><button class="btn">Сохранить настройки</button></form></details></section>';
     }elseif($tab==='captcha'){
         $secret=isset($_SESSION['newsite'],$_SESSION['newsecret'])&&$_SESSION['newsite']===$id?$_SESSION['newsecret']:null;
         $cap='<script defer src="https://collie.duolytics.space/?asset=captcha.js" data-site="'.$s['public'].'" referrerpolicy="no-referrer"></script>';
@@ -348,7 +386,7 @@ EX
         foreach(q('SELECT substr(bucket,12,2) hour,SUM(views) total FROM hourly WHERE site=? AND bucket>=? GROUP BY hour',[$id,$from]) as $r)$hourly[$r['hour'].':00']=(int)$r['total'];
         echo '<div class="grid2"><section class="panel"><h3>Динамика по дням</h3>';chart($days===1?$hourly:$daily);echo '</section><section class="panel"><h3>Время посещений (UTC)</h3>';chart($hourly);echo '</section></div><section class="panel"><h3>Популярные страницы</h3><div class="tablewrap"><table><thead><tr><th>Страница</th><th class="numcell">Просмотры</th><th class="numcell">Доля</th><th class="numcell">Ср. время</th></tr></thead><tbody>';
         $rows=q('SELECT path,SUM(views) views,SUM(seconds) seconds,SUM(samples) samples FROM hourly WHERE site=? AND bucket>=? GROUP BY path ORDER BY views DESC,path ASC LIMIT 150',[$id,$from])->fetchAll();
-        foreach($rows as $r){$share=$tot['views']?round(100*$r['views']/$tot['views'],1):0;echo '<tr><td class="code-text">'.h($r['path']).'<div class="meter"><i style="width:'.$share.'%"></i></div></td><td class="numcell">'.(int)$r['views'].'</td><td class="numcell">'.$share.'%</td><td class="numcell">'.($r['samples']?round($r['seconds']/$r['samples']).' с':'—').'</td></tr>';}if(!$rows)echo '<tr><td colspan="4" class="muted">Нет данных за выбранный период.</td></tr>';echo '</tbody></table></div></section><p class="mini muted">Просмотры включают повторные открытия и обновления страниц. Счётчик не различает людей и не гарантирует удаление всех запросов ботов. Время является приблизительной оценкой первого видимого интервала, измерения могут теряться при закрытии вкладки. Данные не доказывают, что страница «нравится» пользователю.</p>';
+        foreach($rows as $r){$share=$tot['views']?round(100*$r['views']/$tot['views'],1):0;echo '<tr><td class="code-text">'.h($r['path']).'<div class="meter"><i style="width:'.$share.'%"></i></div></td><td class="numcell">'.(int)$r['views'].'</td><td class="numcell">'.$share.'%</td><td class="numcell">'.($r['samples']?round($r['seconds']/$r['samples']).' с':'—').'</td></tr>';}if(!$rows)echo '<tr><td colspan="4" class="muted">Нет данных за выбранный период.</td></tr>';echo '</tbody></table></div></section><p class="mini muted">Просмотры включают повторные открытия и обновления страниц. Счётчик не различает людей и не гарантирует удаление всех запросов ботов. Счётчик суммирует время, пока вкладка видна, до 30 минут за просмотр. Данные не доказывают, что страница «нравится» пользователю.</p>';
     }
     echo '<script nonce="'.h($cspNonce).'">document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent);b.textContent="Скопировано ✓"}catch{b.textContent="Выделите и скопируйте код"}});</script>';
     echo '</main>';foot();
